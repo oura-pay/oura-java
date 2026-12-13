@@ -1,7 +1,9 @@
-package money.oura;
+package com.ourapayment;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
@@ -25,8 +27,9 @@ public final class Webhooks {
             return false;
         }
 
+        // t=<unix>,v1=<hex>[,v1=<hex>...]: one v1 per secret while a secret is being rotated.
         String timestampStr = null;
-        String presented = null;
+        List<String> presented = new ArrayList<>();
         for (String segment : signatureHeader.split(",")) {
             int eq = segment.indexOf('=');
             if (eq <= 0) {
@@ -36,12 +39,12 @@ public final class Webhooks {
             String value = segment.substring(eq + 1).trim();
             if (key.equals("t")) {
                 timestampStr = value;
-            } else if (key.equals("v1")) {
-                presented = value;
+            } else if (key.equals("v1") && !value.isEmpty()) {
+                presented.add(value);
             }
         }
 
-        if (timestampStr == null || presented == null || presented.isEmpty()) {
+        if (timestampStr == null || presented.isEmpty()) {
             return false;
         }
 
@@ -60,10 +63,13 @@ public final class Webhooks {
             return false;
         }
 
-        String expected = hmacSha256Hex(secret, timestamp + "." + payload);
-        return MessageDigest.isEqual(
-                expected.getBytes(StandardCharsets.UTF_8),
-                presented.getBytes(StandardCharsets.UTF_8));
+        byte[] expected = hmacSha256Hex(secret, timestamp + "." + payload).getBytes(StandardCharsets.UTF_8);
+        for (String signature : presented) {
+            if (MessageDigest.isEqual(expected, signature.getBytes(StandardCharsets.UTF_8))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static boolean verify(String payload, String signatureHeader, String secret) {
@@ -85,7 +91,7 @@ public final class Webhooks {
         return constructEvent(payload, signatureHeader, secret, DEFAULT_TOLERANCE_SECONDS);
     }
 
-    private static String hmacSha256Hex(String secret, String message) {
+    static String hmacSha256Hex(String secret, String message) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));

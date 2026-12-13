@@ -1,7 +1,9 @@
-package money.oura;
+package com.ourapayment;
 
 import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
+import com.google.gson.ToNumberPolicy;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -12,17 +14,23 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
 
-/** Server-side Oura client. Holds your secret key — never use in a browser. */
+/** Server-side OuraPayment client. It holds your secret key: never use it in a browser or app. */
 public class OuraClient {
-    private static final String DEFAULT_BASE_URL = "https://api.oura.com";
+    private static final String DEFAULT_BASE_URL = "https://api.ourapayment.com";
     private static final String VERSION = "0.1.0";
 
     private final String apiKey;
     private final String baseUrl;
     private final int maxRetries;
+    private final Duration timeout;
     private final HttpClient http;
-    private final Gson gson = new Gson();
+    // Whole numbers (amounts in paisa) come back as Long, not Double.
+    private final Gson gson = new GsonBuilder().setObjectToNumberStrategy(ToNumberPolicy.LONG_OR_DOUBLE).create();
     public final Payments payments;
+    public final Refunds refunds;
+
+    /** Tests set this to 0 so retries don't wait. */
+    static long backoffUnitMillis = 1000L;
 
     public OuraClient(String apiKey) {
         this(apiKey, DEFAULT_BASE_URL, Duration.ofSeconds(30), 2);
@@ -30,7 +38,7 @@ public class OuraClient {
 
     public OuraClient(String apiKey, String baseUrl, Duration timeout, int maxRetries) {
         if (apiKey == null || apiKey.isEmpty()) {
-            throw new OuraException("VALIDATION_ERROR", "An Oura API key is required", 0);
+            throw new OuraException("VALIDATION_ERROR", "An API key (sk_test_... or sk_live_...) is required", 0);
         }
         String base = (baseUrl == null ? DEFAULT_BASE_URL : baseUrl).replaceAll("/$", "");
         if (!base.startsWith("https://")
@@ -41,13 +49,11 @@ public class OuraClient {
         this.apiKey = apiKey;
         this.baseUrl = base;
         this.maxRetries = maxRetries;
+        this.timeout = timeout;
         // HttpClient verifies TLS certificates by default; we never disable it.
         this.http = HttpClient.newBuilder().connectTimeout(timeout).build();
         this.payments = new Payments(this);
-    }
-
-    public Map<String, Object> balance() {
-        return request("GET", "/v1/merchants/me/balance", null, null, null);
+        this.refunds = new Refunds(this);
     }
 
     @SuppressWarnings("unchecked")
@@ -57,8 +63,8 @@ public class OuraClient {
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
                 .header("Authorization", "Bearer " + apiKey)
                 .header("Accept", "application/json")
-                .header("User-Agent", "oura-java/" + VERSION)
-                .timeout(Duration.ofSeconds(30));
+                .header("User-Agent", "ourapayment-java/" + VERSION)
+                .timeout(timeout);
 
         String payload = body == null ? null : gson.toJson(body);
         if (payload != null) {
@@ -73,6 +79,8 @@ public class OuraClient {
 
         HttpRequest httpRequest = builder.build();
 
+        // Retrying is safe only when the server can tell a retry from a new request.
+        boolean retryable = method.equals("GET") || idempotencyKey != null;
         OuraException lastErr = null;
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
             try {
@@ -88,7 +96,7 @@ public class OuraClient {
 
                 OuraException err = toError(status, text,
                         response.headers().firstValue("x-request-id").orElse(null));
-                if ((status == 429 || status >= 500) && attempt < maxRetries) {
+                if (retryable && (status == 429 || status >= 500) && attempt < maxRetries) {
                     lastErr = err;
                     sleep(backoffMillis(attempt));
                     continue;
@@ -97,8 +105,8 @@ public class OuraClient {
             } catch (OuraException e) {
                 throw e;
             } catch (Exception e) {
-                lastErr = new OuraException("CONNECTION_ERROR", e.getMessage(), 0);
-                if (attempt < maxRetries) {
+                lastErr = new OuraException("CONNECTION_ERROR", String.valueOf(e.getMessage()), 0);
+                if (retryable && attempt < maxRetries) {
                     sleep(backoffMillis(attempt));
                     continue;
                 }
@@ -123,7 +131,8 @@ public class OuraClient {
             if (error != null) {
                 String code = error.has("code") ? error.get("code").getAsString() : "INTERNAL";
                 String message = error.has("message") ? error.get("message").getAsString() : "HTTP " + status;
-                return new OuraException(code, message, status, null, requestId);
+                Object details = error.has("details") ? gson.fromJson(error.get("details"), Object.class) : null;
+                return new OuraException(code, message, status, details, requestId);
             }
         } catch (RuntimeException ignored) {
             // fall through
@@ -132,7 +141,7 @@ public class OuraClient {
     }
 
     private static long backoffMillis(int attempt) {
-        return Math.min(1000L * (1L << attempt), 4000L);
+        return Math.min(backoffUnitMillis * (1L << attempt), 4 * backoffUnitMillis);
     }
 
     private static void sleep(long millis) {

@@ -1,4 +1,4 @@
-package money.oura;
+package com.ourapayment;
 
 /** Raised for every non-2xx API response and transport failure. */
 public class OuraException extends RuntimeException {
