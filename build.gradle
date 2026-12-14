@@ -2,7 +2,7 @@ plugins {
     id 'java-library'
 }
 
-group = 'money.oura'
+group = 'com.ourapayment'
 version = '0.1.0'
 
 java {

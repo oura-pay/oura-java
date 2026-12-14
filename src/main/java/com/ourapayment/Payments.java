@@ -1,8 +1,9 @@
-package money.oura;
+package com.ourapayment;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+/** Payments: create one, send the customer to its checkout_url, confirm with the webhook. */
 public class Payments {
     private final OuraClient client;
 
@@ -10,7 +11,11 @@ public class Payments {
         this.client = client;
     }
 
-    /** Create a payment. Auto-generates a UUID Idempotency-Key if null. */
+    /**
+     * Create a payment. params: amount (paisa), methods (esewa, khalti, fonepay) and optional currency,
+     * reference, description, metadata, return_url, expires_in. A random Idempotency-Key is used if
+     * you pass null (pass your order ID to make a retry return the same payment).
+     */
     public Map<String, Object> create(Map<String, Object> params, String idempotencyKey) {
         return client.request("POST", "/v1/payments", null, params,
                 idempotencyKey != null ? idempotencyKey : OuraClient.newIdempotencyKey());
@@ -24,6 +29,7 @@ public class Payments {
         return client.request("GET", "/v1/payments/" + OuraClient.encode(id), null, null, null);
     }
 
+    /** One page: {"data": [...], "has_more": bool}. Pass the last ID as startingAfter. */
     public Map<String, Object> list(Integer limit, String startingAfter) {
         StringBuilder query = new StringBuilder();
         if (limit != null) {
@@ -38,6 +44,7 @@ public class Payments {
         return client.request("GET", "/v1/payments", query.toString(), null, null);
     }
 
+    /** Cancel a payment that is not paid yet (status created or pending). */
     public Map<String, Object> cancel(String id) {
         return client.request("POST", "/v1/payments/" + OuraClient.encode(id) + "/cancel", null, null, null);
     }
